@@ -1,11 +1,9 @@
 name: Kabu Note - Daily Stock Update
 
 on:
-  schedule:
-    # 平日17時（JST = UTC 08:00）に実行
-    # japan-stock-screenerの完了(〜16:30 JST)を待ってから動く必要があるため
-    # 16:00→17:00に変更(2026-09-22。銘柄マスタをscreener側から取得する方式に変えたため)
-    - cron: '0 8 * * 1-5'
+  # 起動は japan-stock-screener の Cloudflare Worker(stock-screener-watchdog)が、
+  # screener の成功を検知してから workflow_dispatch で行う。
+  # GitHub の schedule は数時間遅れが常態のため 2026-11-26 に削除した(手動実行は可能)。
   workflow_dispatch:
     inputs:
       dry_run:
