@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { usePushNotifications } from '../hooks/usePushNotifications'
+import { usePushNotifications, logoutWithPushRemoval } from '../hooks/usePushNotifications'
 import { useBrokers } from '../hooks/useBrokers'
 import { supabase } from '../lib/supabase'
 
@@ -191,29 +191,70 @@ function AppUpdateSection() {
 
 // ── Push通知（kabu-signalから移行、2026-09-19） ────────
 function NotificationSection() {
-  const { pushEnabled, checking, enablePush } = usePushNotifications()
+  const { pushEnabled, checking, needsInstall, enablePush, disablePush, sendTest } = usePushNotifications()
+  const [busy, setBusy]     = useState('') // '' | enable | disable | test | testDelayed
+  const [result, setResult] = useState(null) // テスト送信の結果 { ok, message }
+
+  async function run(name, action) {
+    setBusy(name)
+    setResult(null)
+    try {
+      await action()
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const handleTest = (delayed) => run(delayed ? 'testDelayed' : 'test', async () => {
+    setResult(await sendTest(delayed))
+  })
+
+  const SUB_BTN = 'px-4 py-2 border border-slate-200 dark:border-dark-border text-sm rounded-lg hover:bg-slate-50 dark:hover:bg-dark-bg transition disabled:opacity-50'
 
   return (
     <Section title="通知">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <div>
           <p className="text-sm font-medium">Push通知</p>
           <p className="text-xs text-slate-400 mt-0.5">
-            危険アラート・売りシグナル・損益アラートを通知します
+            この端末への通知を設定します。保有銘柄の通知は、Kabu Note からはまだ配信していません。
           </p>
         </div>
         <button
-          onClick={enablePush}
-          disabled={checking}
-          className={
+          onClick={() => run('enable', enablePush)}
+          disabled={checking || needsInstall || busy !== ''}
+          className={`flex-shrink-0 ${
             pushEnabled
               ? 'px-4 py-2 border border-emerald-500 text-emerald-500 text-sm rounded-lg disabled:opacity-50 transition'
               : `${BTN}`
-          }
+          }`}
         >
           {checking ? '確認中...' : pushEnabled ? '🔔 通知中' : '🔔 通知ON'}
         </button>
       </div>
+      {needsInstall && (
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-3">
+          iPhone・iPadでは、Safariの共有ボタン →「ホーム画面に追加」で追加したアイコンから開くと、通知を設定できます。
+        </p>
+      )}
+      {pushEnabled && (
+        <div className="flex flex-wrap justify-end gap-2 mt-4">
+          <button onClick={() => handleTest(false)} disabled={busy !== ''} className={SUB_BTN}>
+            {busy === 'test' ? '送信中...' : 'テスト通知を送る'}
+          </button>
+          <button onClick={() => handleTest(true)} disabled={busy !== ''} className={SUB_BTN}>
+            {busy === 'testDelayed' ? '15秒後に送信します...' : 'テスト通知（15秒後）'}
+          </button>
+          <button onClick={() => run('disable', disablePush)} disabled={busy !== ''} className={SUB_BTN}>
+            {busy === 'disable' ? '解除中...' : '通知をOFF'}
+          </button>
+        </div>
+      )}
+      {result && (
+        <div className="mt-3">
+          <Alert type={result.ok ? 'success' : 'error'} message={result.message} />
+        </div>
+      )}
     </Section>
   )
 }
@@ -282,6 +323,37 @@ function BrokerOrderSection() {
         </div>
       )}
     </Section>
+  )
+}
+
+// ── ログアウト ───────────────────────────────────
+// サイドバー(Layout.jsx)のログアウトは、スマホ幅では非表示になり、横向きの低い画面では
+// 下端が隠れる。そのため「md以上かつ高さ600px以上」のときだけ、この欄を隠す。
+function LogoutSection() {
+  const navigate              = useNavigate()
+  const [loading, setLoading] = useState(false)
+
+  async function handleLogout() {
+    setLoading(true)
+    await logoutWithPushRemoval()
+    navigate('/')
+  }
+
+  return (
+    <div className="md:[@media(min-height:600px)]:hidden">
+      <Section title="ログアウト">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-xs text-slate-400">この端末の通知設定を解除してログアウトします</p>
+          <button
+            onClick={handleLogout}
+            disabled={loading}
+            className="flex-shrink-0 px-4 py-2 border border-slate-200 dark:border-dark-border text-sm rounded-lg hover:bg-slate-50 dark:hover:bg-dark-bg transition disabled:opacity-50"
+          >
+            {loading ? 'ログアウト中...' : '🚪 ログアウト'}
+          </button>
+        </div>
+      </Section>
+    </div>
   )
 }
 
@@ -378,6 +450,7 @@ export default function Settings() {
       <NotificationSection />
       <BrokerOrderSection />
       <AppUpdateSection />
+      <LogoutSection />
       <DangerSection />
     </div>
   )

@@ -1,6 +1,6 @@
 import { NavLink, useNavigate, useLocation } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { supabase } from '../lib/supabase'
+import { logoutWithPushRemoval } from '../hooks/usePushNotifications'
 
 // デスクトップ用サイドバー: 全項目をフラットに表示（画面幅に余裕があるため簡素化は不要）
 const NAV = [
@@ -84,7 +84,7 @@ export default function Layout({ children }) {
   }, [dark])
 
   async function handleLogout() {
-    await supabase.auth.signOut()
+    await logoutWithPushRemoval()
     navigate('/')
   }
 
