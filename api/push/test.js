@@ -3,6 +3,7 @@
 // トークンで読むためRLSが適用される。リクエストの文面・user_idは受け取らない。
 import { createClient } from '@supabase/supabase-js'
 import webpush from 'web-push'
+import { isAllowedPushEndpoint } from '../_lib/push-hosts.js'
 
 const TABLE = 'kabu_note_push_subscriptions'
 const DELAY_MS = 15000
@@ -10,15 +11,6 @@ const SEND_TIMEOUT_MS = 10000
 
 // delayed: true の待ち時間を含められるよう、実行時間の上限を指定する
 export const config = { maxDuration: 30 }
-
-function isHttpsEndpoint(value) {
-  if (typeof value !== 'string' || !value.startsWith('https://')) return false
-  try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
 
 function initVapid() {
   const subject = process.env.VAPID_SUBJECT
@@ -73,7 +65,7 @@ export default async function handler(req, res) {
   }
 
   const { endpoint, delayed } = req.body || {}
-  if (!isHttpsEndpoint(endpoint)) {
+  if (!isAllowedPushEndpoint(endpoint)) {
     res.status(400).json({ error: 'invalid endpoint' })
     return
   }
@@ -90,7 +82,7 @@ export default async function handler(req, res) {
     return
   }
   // 保存内容の送り先が行のendpointと違うものは、本人の購読として扱わない
-  if (!row || row.subscription?.endpoint !== endpoint) {
+  if (!row || row.subscription?.endpoint !== endpoint || !isAllowedPushEndpoint(row.subscription.endpoint)) {
     res.status(404).json({ error: 'subscription not found' })
     return
   }

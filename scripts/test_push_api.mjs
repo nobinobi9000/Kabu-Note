@@ -27,14 +27,15 @@ const ENV = {
 }
 const USERS = { 'token-a': { id: 'user-a' }, 'token-b': { id: 'user-b' } }
 const TABLE = 'kabu_note_push_subscriptions'
-const EP_A = 'https://push.example.invalid/a'
-const EP_A2 = 'https://push.example.invalid/a2'
-const EP_B = 'https://push.example.invalid/b'
+const EP_A = 'https://fcm.googleapis.com/fcm/send/a'
+const EP_A2 = 'https://fcm.googleapis.com/fcm/send/a2'
+const EP_B = 'https://fcm.googleapis.com/fcm/send/b'
 
 let db
 let clients
 let sends
 let sendError
+let sendHook
 let vapidError
 let dbError
 let logs
@@ -109,6 +110,7 @@ mock.module('web-push', {
     },
     async sendNotification(subscription, payload, options) {
       sends.push({ subscription, payload: JSON.parse(payload), options })
+      if (sendHook) await sendHook(subscription)
       if (sendError) throw sendError
     },
   },
@@ -122,6 +124,8 @@ console.error = (...args) => logs.push(args.map(String).join(' '))
 const { default: subscribe } = await import('../api/push/subscribe.js')
 const { default: send } = await import('../api/push/send.js')
 const { default: testPush, config: testConfig } = await import('../api/push/test.js')
+const { config: sendConfig } = await import('../api/push/send.js')
+const { isAllowedPushEndpoint } = await import('../api/_lib/push-hosts.js')
 
 beforeEach(() => {
   Object.assign(process.env, ENV)
@@ -129,6 +133,7 @@ beforeEach(() => {
   clients = []
   sends = []
   sendError = null
+  sendHook = null
   vapidError = false
   dbError = null
   logs = []
@@ -333,7 +338,7 @@ test('send: 空配列は200・送信0回', async () => {
 
 test('send: user_id 指定は本人の購読だけに送る', async () => {
   const res = await call(send, { authorization: AUTH, body: ONE })
-  assert.deepEqual(res.body, { ok: true, sent: 2, failed: 0 })
+  assert.deepEqual(res.body, { ok: true, sent: 2, failed: 0, blocked: 0, expired: 0, skipped: 0 })
   assert.deepEqual(sends.map((s) => s.subscription.endpoint), [EP_A, EP_A2])
 })
 
@@ -345,8 +350,193 @@ test('send: broadcast: true を明示したときだけ全購読に送る', asyn
 test('send: 410 は専用テーブルの該当行を削除する', async () => {
   sendError = Object.assign(new Error('gone'), { statusCode: 410 })
   const res = await call(send, { authorization: AUTH, body: { signals: [{ user_id: 'user-b' }] } })
-  assert.equal(res.body.failed, 1)
+  assert.equal(res.body.expired, 1)
+  assert.equal(res.body.failed, 0)
   assert.deepEqual(db.map((r) => r.endpoint), [EP_A, EP_A2])
+})
+
+// ── send: 段階4a の強化分 ──────────────────────────
+const ALLOWED = [
+  'https://fcm.googleapis.com/fcm/send/abc',
+  'https://FCM.GOOGLEAPIS.COM/fcm/send/abc',
+  'https://updates.push.services.mozilla.com/wpush/v2/abc',
+  'https://web.push.apple.com/QAbc',
+  'https://db5p.notify.windows.com/w/?token=x',
+  'https://xx.push.services.mozilla.com/x',
+]
+const DENIED = [
+  'https://fcm.googleapis.com@evil.example/x',
+  'https://fcm.googleapis.com.evil.example/x',
+  'https://user:pw@fcm.googleapis.com/x',
+  'https://fcm.googleapis.com:8443/x',
+  'http://fcm.googleapis.com/x',
+  'https://evil.example/fcm.googleapis.com/x',
+  'https://evil.example\\@fcm.googleapis.com/x',
+  'https://notfcm.googleapis.com/x',
+  'https://evilpush.apple.com/x',
+  'https://push.apple.com.evil.example/x',
+  'https://127.0.0.1/x',
+  'https://169.254.169.254/x',
+  'https://2130706433/x',
+  'https://[::1]/x',
+  'ftp://fcm.googleapis.com/x',
+  'fcm.googleapis.com/x',
+  '', 'https://', null, undefined, 5, [ALLOWED[0]],
+]
+const DENIED_HTTP = DENIED.filter((u) => typeof u === 'string' && u.startsWith('http'))
+
+test('hosts: 実在の形の endpoint は許可し、偽装・IP・http・ポート・ユーザー情報は拒否する', () => {
+  for (const url of ALLOWED) assert.equal(isAllowedPushEndpoint(url), true, url)
+  assert.ok(DENIED.length >= 7)
+  for (const url of DENIED) assert.equal(isAllowedPushEndpoint(url), false, String(url))
+})
+
+test('send: 許可外ホストは送信0回・行は削除せず、blocked を件数で返し endpoint を含めない', async () => {
+  db = DENIED_HTTP.map((u) => ({ endpoint: u, user_id: 'user-a', subscription: { endpoint: u, keys: {} } }))
+  const before = db.length
+  const res = await call(send, { authorization: AUTH, body: ONE })
+  assert.equal(sends.length, 0)
+  assert.equal(res.body.blocked, before)
+  assert.equal(res.body.sent, 0)
+  assert.equal(db.length, before)
+  assert.equal(JSON.stringify(res.body).includes('evil'), false)
+})
+
+test('send: 行の endpoint が許可でも、実際の送信先 subscription.endpoint が許可外なら送らない', async () => {
+  db = [{ endpoint: EP_A, user_id: 'user-a', subscription: { endpoint: 'https://evil.example/x', keys: {} } }, row(EP_A2, 'user-a')]
+  const res = await call(send, { authorization: AUTH, body: ONE })
+  assert.equal(res.body.blocked, 1)
+  assert.equal(res.body.sent, 1)
+  assert.deepEqual(sends.map((s) => s.subscription.endpoint), [EP_A2])
+})
+
+test('send: 許可外ホストの broadcast も送らない', async () => {
+  db = [row('https://127.0.0.1/x', 'user-a'), row(EP_B, 'user-b')]
+  const res = await call(send, { authorization: AUTH, body: { signals: [{ title: 't', broadcast: true }] } })
+  assert.equal(res.body.blocked, 1)
+  assert.equal(res.body.sent, 1)
+})
+
+test('send: 1件ごとに timeout 8秒・TTL 12時間を渡し、maxDuration は60秒', async () => {
+  await call(send, { authorization: AUTH, body: ONE })
+  assert.equal(sends.length, 2)
+  for (const s of sends) assert.deepEqual(s.options, { timeout: 8000, TTL: 43200 })
+  assert.equal(sendConfig.maxDuration, 60)
+})
+
+test('send: 並列は同時5件まで(件数が多くても超えない)で、全件を送る', async () => {
+  db = Array.from({ length: 23 }, (_, i) => row(`https://fcm.googleapis.com/fcm/send/m${i}`, 'user-a'))
+  let active = 0
+  let maxActive = 0
+  sendHook = async () => {
+    active++
+    maxActive = Math.max(maxActive, active)
+    await new Promise((r) => setImmediate(r))
+    active--
+  }
+  const res = await call(send, { authorization: AUTH, body: ONE })
+  assert.equal(res.body.sent, 23)
+  assert.equal(maxActive, 5)
+})
+
+test('send: 全体の締切(50秒)を過ぎたら残りは送らず skipped とし、ok:false を返す', async () => {
+  db = Array.from({ length: 10 }, (_, i) => row(`https://fcm.googleapis.com/fcm/send/d${i}`, 'user-a'))
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T00:00:00Z') })
+  try {
+    let n = 0
+    sendHook = async () => { if (++n === 1) mock.timers.tick(50000) }
+    const res = await call(send, { authorization: AUTH, body: ONE })
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.body.ok, false)
+    assert.equal(res.body.sent, 1)
+    assert.equal(res.body.skipped, 9)
+  } finally {
+    mock.timers.reset()
+  }
+  assert.equal(sends.length, 1)
+  assert.equal(db.length, 10)
+})
+
+test('send: 49.999秒時点では送り切り、ok:true', async () => {
+  db = Array.from({ length: 10 }, (_, i) => row(`https://fcm.googleapis.com/fcm/send/e${i}`, 'user-a'))
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T00:00:00Z') })
+  try {
+    let n = 0
+    sendHook = async () => { if (++n === 1) mock.timers.tick(49999) }
+    const res = await call(send, { authorization: AUTH, body: ONE })
+    assert.equal(res.body.skipped, 0)
+    assert.equal(res.body.sent, 10)
+    assert.equal(res.body.ok, true)
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('send: 401/403/429/5xx/タイムアウト(ステータス無し)では購読行を削除しない', async () => {
+  for (const statusCode of [401, 403, 429, 500, 503, undefined]) {
+    db = [row(EP_A, 'user-a'), row(EP_A2, 'user-a'), row(EP_B, 'user-b')]
+    sendError = Object.assign(new Error('x'), { statusCode })
+    const res = await call(send, { authorization: AUTH, body: ONE })
+    assert.equal(db.length, 3, String(statusCode))
+    assert.equal(res.body.failed, 2, String(statusCode))
+    assert.equal(res.body.expired, 0)
+    assert.equal(res.body.ok, false)
+  }
+})
+
+test('send: 404/410 の端末だけ該当行を削除し、他の行と他の端末への送信は続ける', async () => {
+  for (const statusCode of [404, 410]) {
+    db = [row(EP_A, 'user-a'), row(EP_A2, 'user-a'), row(EP_B, 'user-b')]
+    sendHook = async (subscription) => {
+      if (subscription.endpoint === EP_A) throw Object.assign(new Error('gone'), { statusCode })
+    }
+    const res = await call(send, { authorization: AUTH, body: ONE })
+    assert.deepEqual(db.map((r) => r.endpoint), [EP_A2, EP_B])
+    assert.deepEqual({ sent: res.body.sent, expired: res.body.expired, failed: res.body.failed }, { sent: 1, expired: 1, failed: 0 })
+    assert.equal(res.body.ok, true)
+    assert.equal(JSON.stringify(res.body).includes('https://'), false)
+  }
+})
+
+test('send: user_id が50件を超えても50件ずつに分けて取得する', async () => {
+  db = Array.from({ length: 120 }, (_, i) => row(`https://fcm.googleapis.com/fcm/send/u${i}`, `user-${i}`))
+  const signals = db.map((r) => ({ user_id: r.user_id, title: 't' }))
+  const res = await call(send, { authorization: AUTH, body: { signals } })
+  assert.equal(res.body.sent, 120)
+  assert.equal(clients[0].calls.length, 3)
+})
+
+test('send: 購読の取得エラーは500で、DBの文言を返さず送信0回', async () => {
+  dbError = { code: '42P01', message: 'secret db detail' }
+  const res = await call(send, { authorization: AUTH, body: ONE })
+  assert.equal(res.statusCode, 500)
+  assert.equal(JSON.stringify(res.body).includes('secret'), false)
+  assert.equal(sends.length, 0)
+})
+
+test('test/subscribe: 許可外ホストの endpoint は400で、送信も保存もしない', async () => {
+  const before = db.length
+  for (const endpoint of DENIED_HTTP) {
+    assert.equal((await call(testPush, { token: 'token-a', body: { endpoint } })).statusCode, 400, endpoint)
+    assert.equal((await call(subscribe, { token: 'token-a', body: { subscription: { endpoint } } })).statusCode, 400, endpoint)
+  }
+  assert.equal(sends.length, 0)
+  assert.equal(db.length, before)
+})
+
+test('test/subscribe: 許可ホストの形は受け付ける', async () => {
+  for (const endpoint of ALLOWED) {
+    assert.equal((await call(subscribe, { token: 'token-a', body: { subscription: { endpoint } } })).statusCode, 200, endpoint)
+  }
+})
+
+test('認証: send/test/subscribe とも、認証なし・誤認証は401で何も起きない', async () => {
+  for (const handler of [send, testPush, subscribe]) {
+    for (const authorization of [undefined, 'Bearer wrong']) {
+      assert.equal((await call(handler, { authorization, body: ONE })).statusCode, 401)
+    }
+  }
+  assert.equal(sends.length, 0)
 })
 
 test('send: VAPID の例外は500で値を出さない', async () => {
@@ -359,7 +549,7 @@ test('send: VAPID の例外は500で値を出さない', async () => {
 
 // ── subscribe ────────────────────────────────────
 test('subscribe: トークン無し・無効トークンは401で書込みなし', async () => {
-  const body = { subscription: { endpoint: 'https://push.example.invalid/new' } }
+  const body = { subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/new' } }
   for (const authorization of [undefined, '', 'Bearer ', 'token-a', 'Bearer wrong']) {
     const res = await call(subscribe, { authorization, body })
     assert.equal(res.statusCode, 401, String(authorization))
@@ -377,7 +567,7 @@ test('subscribe: endpoint が無い・https でないものは400', async () => 
 })
 
 test('subscribe: 利用者トークンで保存し、service_role を使わず、user_id は本文を信用しない', async () => {
-  const endpoint = 'https://push.example.invalid/new'
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/new'
   const body = { user_id: 'user-b', subscription: { endpoint, user_id: 'user-b' } }
   const res = await call(subscribe, { token: 'token-a', body })
   assert.equal(res.statusCode, 200)

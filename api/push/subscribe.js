@@ -6,17 +6,9 @@
 // 保存先は Kabu Note 専用テーブル。利用者本人のトークンで書き込むためRLSが適用され、
 // 他人の行は書き換えられない(2026-12-01)。
 import { createClient } from '@supabase/supabase-js'
+import { isAllowedPushEndpoint } from '../_lib/push-hosts.js'
 
 const TABLE = 'kabu_note_push_subscriptions'
-
-function isHttpsEndpoint(value) {
-  if (typeof value !== 'string' || !value.startsWith('https://')) return false
-  try {
-    return new URL(value).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -50,7 +42,7 @@ export default async function handler(req, res) {
     res.status(400).json({ error: 'subscription required' })
     return
   }
-  if (!isHttpsEndpoint(subscription.endpoint)) {
+  if (!isAllowedPushEndpoint(subscription.endpoint)) {
     res.status(400).json({ error: 'invalid endpoint' })
     return
   }
