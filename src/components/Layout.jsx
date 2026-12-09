@@ -95,7 +95,7 @@ export default function Layout({ children }) {
     <div className="flex h-screen overflow-hidden">
 
       {/* ━━━ サイドバー（md以上のみ表示） ━━━ */}
-      <aside className="hidden md:flex w-40 flex-shrink-0 flex-col bg-white dark:bg-dark-card border-r border-slate-200 dark:border-dark-border">
+      <aside className="hidden md:flex w-40 flex-shrink-0 flex-col overflow-y-auto bg-white dark:bg-dark-card border-r border-slate-200 dark:border-dark-border">
         <div className="px-4 py-5 border-b border-slate-200 dark:border-dark-border">
           <p className="text-lg font-bold text-accent">Kabu Note</p>
           <p className="text-xs text-slate-400 mt-0.5">カブノート</p>
