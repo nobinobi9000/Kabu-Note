@@ -477,7 +477,7 @@ kabu-signalはPush通知(PWA)のためだけに存在させる価値が薄いと
 | 1 | Kabu-NoteにPWA基盤を追加（manifest・Service Worker・VAPID鍵はkabu-signalと同じものを流用） | 完了(2026-09-19) |
 | 2 | `/api/push/subscribe`・`/api/push/send` をVercel serverless functionとして新設 | 完了(2026-09-19、送信APIは疎通確認済み。実機での購読・受信確認は未) |
 | 3 | 実機でKabu-Noteから通知が届くことを検証 | **完了（iPhone、2026-12-02〜12-09）**。購読は専用テーブル `kabu_note_push_subscriptions`（RLS・本人のみ）に分離し、kabu-signal の `push_subscriptions` とは共有しない（二重配信の回避）。送信APIは認証必須、テスト送信は本人端末のみ・固定文面（`api/push/test.js`）。通知ON/OFF・再ON・ログアウトで解除・タップでウォッチリストを確認。**Android は端末故障のため未検証**。コミット `9f08293`。kabu-signal の scan/flush は反映後も成功（二重通知なし）。記録: `_hub\handoff\kabu-note\2026-12-01-push-phase3\`。**段階4の前に必須**: send.js の送信先ホスト限定とタイムアウト、ログアウト以外のセッション失効時の購読の扱い |
-| 4 | Python通知ロジック（jvqm_screener.py等）とGitHub ActionsワークフローをKabu-Note側に移植 | 未着手 |
+| 4 | Python通知ロジック（jvqm_screener.py等）とGitHub ActionsワークフローをKabu-Note側に移植 | 進行中。4a（送信APIの強化）は本番反映済み。4b（`scripts/notify/`・`daily_notify.yml`・台帳 `kabu_note_deliveries`）はコードを作成（台帳の作成・secret 登録・実行は未実施）。4c（Worker の起動）・4d（切替）は未着手。`daily_notify.yml` は手動起動のみで `dry_run` の既定は true。secret `NOTIFY_ALLOWLIST` が未設定なら誰にも送らない |
 | 5 | 本番でKabu-Note経由の通知が数日安定稼働するのを確認 | 未着手 |
 | 6 | kabu-signalのワークフローを停止し、kabu-signal自体をアーカイブ | 未着手 |
 

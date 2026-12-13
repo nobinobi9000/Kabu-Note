@@ -1,0 +1,7 @@
+# 通知バッチ(daily_notify.yml)専用。service_role キーを持つジョブなので、版を固定して必要な分だけ入れる
+requests==2.32.5
+certifi==2026.1.4
+charset-normalizer==3.4.4
+idna==3.11
+urllib3==2.6.3
+jpholiday==1.0.3

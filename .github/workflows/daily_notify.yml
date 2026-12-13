@@ -1,0 +1,62 @@
+name: Kabu Note - Daily Notify
+# Worker が DRY の run を判別できるように、run 名に dry_run の値を入れる
+run-name: Kabu Note - Daily Notify (dry_run=${{ inputs.dry_run }})
+
+on:
+  # schedule は使わない(起動は手動、または後で追加する Cloudflare Worker)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '読み取りのみ（送信・メール・台帳への書き込みをしない）'
+        type: boolean
+        default: true
+      force_resend:
+        description: '配信済みの基準日でも再送する（意図的な再送のみ）'
+        type: boolean
+        default: false
+      expected_snapshot_date:
+        description: '期待するデータ基準日 YYYY-MM-DD（任意。Worker が当日のJST日付を渡す）'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# 二重配信を避けるため直列化する。実行中の run は取り消さない
+concurrency:
+  group: kabu-note-daily-notify
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-notify.txt
+
+      - name: Run notify script
+        env:
+          SUPABASE_URL:              ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          PUSH_SEND_API_URL:         ${{ secrets.PUSH_SEND_API_URL }}
+          CRON_SECRET:               ${{ secrets.CRON_SECRET }}
+          # 未設定なら誰にも送らない。* で全員、またはユーザーIDのカンマ区切り
+          NOTIFY_ALLOWLIST:          ${{ secrets.NOTIFY_ALLOWLIST }}
+          # 任意。未設定なら障害通知メールはスキップする
+          RESEND_API_KEY:            ${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM_EMAIL:         ${{ secrets.RESEND_FROM_EMAIL }}
+          DRY_RUN:                   ${{ inputs.dry_run }}
+          FORCE_RESEND:              ${{ inputs.force_resend }}
+          EXPECTED_SNAPSHOT_DATE:    ${{ inputs.expected_snapshot_date }}
+        run: python scripts/notify/main.py
