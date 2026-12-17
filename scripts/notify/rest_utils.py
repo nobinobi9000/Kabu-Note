@@ -24,7 +24,11 @@ def supabase_url() -> str:
 
 def supabase_headers() -> dict:
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
-    return {"apikey": key, "Authorization": f"Bearer {key}"}
+    headers = {"apikey": key}
+    # 新形式の鍵(sb_...)は JWT ではないので apikey だけで送る。旧形式は従来どおり Bearer も付ける
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 def describe_error(e: Exception) -> str:

@@ -70,6 +70,23 @@ def _holdings(n):
              "take_profit_pct": None, "stop_loss_pct": None} for i in range(n)]
 
 
+class TestSupabaseHeaders(unittest.TestCase):
+    def test_new_and_legacy_keys(self):
+        import os
+        from unittest import mock
+
+        import rest_utils
+
+        cases = {
+            "sb_secret_fake": {"apikey": "sb_secret_fake"},
+            "fake-legacy-key": {"apikey": "fake-legacy-key",
+                                "Authorization": "Bearer fake-legacy-key"},
+        }
+        for key, expected in cases.items():
+            with mock.patch.dict(os.environ, {"SUPABASE_SERVICE_ROLE_KEY": key}):
+                self.assertEqual(rest_utils.supabase_headers(), expected)
+
+
 class TestPaging(unittest.TestCase):
     def test_all_rows_across_pages(self):
         for n, ranges in ((2300, ["0-999", "1000-1999", "2000-2999"]),
